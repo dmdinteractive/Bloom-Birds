@@ -107,6 +107,7 @@ async def main():
             except (NotImplementedError, RuntimeError):
                 pass
     runner_task = asyncio.create_task(engine.run())
+    asyncio.create_task(engine.scheduler())        # nightly park / morning start (if switched on)
     if not args.no_autostart:
         asyncio.create_task(engine.autostart())
     try:

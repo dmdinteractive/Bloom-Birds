@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import datetime as dt
 import json
 import logging
 import re
@@ -89,6 +90,11 @@ class Engine:
         # Motor Setup wizard state (one motor at a time), shared by the editor and the panel
         self.wizard: dict | None = None
         self._wiz_task: asyncio.Task | None = None
+        # Nightly schedule (see scheduler()): "" | "parking" | "parked" | "waking"
+        self.clock = dt.datetime.now          # local wall clock; tests swap in a fake one
+        self.sched_state = ""
+        self._sched_night: bool | None = None  # night/day as of the last check (None = not decided yet)
+        self._sched_task: asyncio.Task | None = None
 
         transport.on_packet = self._on_packet
         transport.on_bridge = self._on_bridge
@@ -499,13 +505,187 @@ class Engine:
         homed = [i for i in range(cfg.motor_count) if (s := self.node_by_id(i)) and s["status"].has("homed")]
         if len(homed) < len(want):
             self.event(f"Only {len(homed)}/{len(want)} set-up motors know their position; the rest will not move", "warn")
-        if cfg.data.get("autoplay", True) and homed:
+        if self.sched_enabled() and self.is_night():
+            # The controller (re)started during the night: stay parked until the wake time.
+            self._sched_night = True
+            self.startup = "parked for the night"
+            self._sched_start(self._sched_park(), "parking")
+        elif cfg.data.get("autoplay", True) and homed:
+            if self.sched_enabled():
+                self._sched_night = False
             self.startup = "running"
             self.arm(True)
             self.play()
         else:
             self.startup = "ready (autoplay off)" if homed else "not homed"
 
+
+    # ================================================================ nightly schedule
+    #
+    # The exhibit power goes off every night, usually while the show is running. A board only
+    # saves a trusted position when it is at rest and NOT following the show (or in the last
+    # instant before its power dies, which can fail). So before the power goes off:
+    #   park time: wind every bird up to the top, then release the show. Each board sees its bird
+    #              at rest for 2 s and saves a trusted position. The log confirms it per bird.
+    #   overnight: the boards lose power and come back with that position; nothing moves.
+    #   wake time: once the set-up birds are back online and know their position, run the show.
+    # Only the change from day to night (or back) does anything, so a tech can still press Run
+    # at night or Park during the day and it stays that way until the next scheduled time.
+
+    SCHED_CHECK_S = 5.0
+    WAKE_GRACE_S = 600.0     # at wake, wait this long for every bird before starting without the missing ones
+
+    @staticmethod
+    def parse_hhmm(v: str) -> dt.time:
+        h, m = str(v).strip().split(":")
+        return dt.time(int(h) % 24, int(m) % 60)
+
+    def sched(self) -> dict:
+        return {"enabled": False, "park": "18:00", "wake": "09:00", **(self.cfg.data.get("schedule") or {})}
+
+    def sched_enabled(self) -> bool:
+        s = self.sched()
+        try:
+            return bool(s["enabled"]) and self.parse_hhmm(s["park"]) != self.parse_hhmm(s["wake"])
+        except (ValueError, KeyError):
+            return False
+
+    def is_night(self, now: dt.datetime | None = None) -> bool:
+        """True between the park time and the wake time (the window may cross midnight)."""
+        s = self.sched()
+        t = (now or self.clock()).time().replace(second=0, microsecond=0)
+        park, wake = self.parse_hhmm(s["park"]), self.parse_hhmm(s["wake"])
+        return park <= t < wake if park < wake else (t >= park or t < wake)
+
+    def sched_next(self) -> str:
+        """What the schedule does next, for the screens (e.g. "park at 18:00")."""
+        if not self.sched_enabled():
+            return ""
+        s = self.sched()
+        return f"start at {s['wake']}" if self.is_night() else f"park at {s['park']}"
+
+    async def scheduler(self):
+        """Runs for as long as the controller does. Checks the clock every few seconds."""
+        while True:
+            try:
+                self.sched_check()
+            except Exception:  # noqa: BLE001 - a bad setting must never stop the controller
+                log.exception("schedule check failed")
+            await asyncio.sleep(self.SCHED_CHECK_S)
+
+    def sched_check(self):
+        if not self.sched_enabled():
+            self._sched_night = None
+            if self._sched_task and not self._sched_task.done():
+                self._sched_task.cancel()
+            self.sched_state = ""
+            return
+        night = self.is_night()
+        if self._sched_night is None:          # just switched on (or just started): act at the next change
+            self._sched_night = night
+            return
+        if night == self._sched_night:
+            return
+        self._sched_night = night
+        if night:
+            self._sched_start(self._sched_park(), "parking")
+        else:
+            self._sched_start(self._sched_wake(), "waking")
+
+    def _sched_start(self, coro, state: str):
+        if self._sched_task and not self._sched_task.done():
+            self._sched_task.cancel()
+        self.sched_state = state
+
+        async def runner():
+            try:
+                await coro
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                log.exception("scheduled %s failed", state)
+                self.event(f"Scheduled {state} failed (see the controller log)", "warn")
+        self._sched_task = asyncio.get_running_loop().create_task(runner())
+
+    def _ready_ids(self) -> list[int]:
+        """Set-up birds that are online and know their position."""
+        out = []
+        for i in range(self.cfg.motor_count):
+            n = self.node_by_id(i)
+            if n and time.monotonic() - n["seen"] < 2.0 and n["status"].has("homed"):
+                out.append(i)
+        return out
+
+    def _wanted_ids(self) -> list[int]:
+        return [i for i, m in enumerate(self.cfg.motors) if m.get("commissioned")] or list(range(self.cfg.motor_count))
+
+    async def _sched_park(self):
+        s = self.sched()
+        if self.wizard:
+            self.event("Nightly park skipped: Motor Setup is open", "warn")
+            self.sched_state = "parked"
+            return
+        ready = self._ready_ids()
+        if not ready:
+            self.event("Nightly park: no birds online; nothing to move", "warn")
+            self.arm(False)
+            self.sched_state = "parked"
+            return
+        self.event(f"Nightly park ({s['park']}): moving the birds to the top")
+        self.arm(True)
+        self.park()
+        # time for the slowest bird to wind its whole travel, plus margin
+        longest = max((self.cfg.travel(i) / max(1.0, self.cfg.vmax(i)) for i in ready), default=10.0)
+        def at_top_now():
+            act = self.actual_mm()
+            return all(act[i] is not None and abs(act[i] - self.desired_mm[i]) < 2.0
+                       and abs(self.out_mm[i] - self.desired_mm[i]) < 0.5 for i in self._ready_ids())
+        at_top = await self._wait_for(lambda: self.mode != "park" or at_top_now(), longest * 2 + 30)
+        if self.mode != "park":
+            self.event("Nightly park interrupted: someone changed the show", "warn")
+            self.sched_state = ""
+            return
+        if not at_top:
+            self.event("Nightly park: not every bird reached the top in time", "warn")
+        # Release the show so each board is at rest outside the show and saves a trusted position.
+        self.arm(False)
+        def clean(i):
+            n = self.node_by_id(i)
+            return bool(n and n["status"].has("rec_clean"))
+        await self._wait_for(lambda: all(clean(i) for i in self._ready_ids()), 10)
+        saved = [i for i in self._ready_ids() if clean(i)]
+        unsaved = [self.mname(i) for i in ready if i not in saved]
+        msg = f"Parked for the night: {len(saved)}/{len(ready)} birds saved their position. Show starts at {s['wake']}."
+        if unsaved:
+            msg += f" Not saved: {', '.join(unsaved)}."
+        self.event(msg, "warn" if unsaved else "info")
+        self.sched_state = "parked"
+
+    async def _sched_wake(self):
+        s = self.sched()
+        want = set(self._wanted_ids())
+        self.event(f"Scheduled start ({s['wake']}): waiting for the birds")
+        first_ready = None
+        while True:
+            if self.armed and self.mode == "play":   # someone already started it
+                break
+            ready = set(self._ready_ids())
+            if want <= ready:
+                break
+            if ready and first_ready is None:
+                first_ready = time.monotonic()
+            if first_ready is not None and time.monotonic() - first_ready > self.WAKE_GRACE_S:
+                missing = ", ".join(self.mname(i) for i in sorted(want - ready))
+                self.event(f"Starting without {missing}: not online or position unknown", "warn")
+                break
+            await asyncio.sleep(1.0)
+        while self.wizard:                   # Motor Setup is open: start once it is closed
+            await asyncio.sleep(1.0)
+        if not (self.armed and self.mode == "play"):
+            self.arm(True)
+            self.play()
+        self.sched_state = ""
+        self.startup = "running"
 
     # ================================================================ adding / removing motors
     #
@@ -1208,6 +1388,8 @@ class Engine:
         return {
             "type": "tick",
             "mode": self.mode, "armed": self.armed, "startup": self.startup,
+            "schedule": {**self.sched(), "active": self.sched_enabled(), "state": self.sched_state,
+                         "next": self.sched_next(), "clock": self.clock().strftime("%H:%M")},
             "move": move, "phase": round(src.phase % 1.0, 4) if isinstance(src, MoveSource) else None,
             "fit": self.fit(),
             "norm": [round(v, 4) for v in self.last_norm],

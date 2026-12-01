@@ -229,14 +229,28 @@ function renderSettings() {
         : `<input id="s_${s.key}" data-set="${s.key}" type="number" min="${s.min}" max="${s.max}" step="${s.step}" value="${mech[s.key]}">`} ${esc(s.unit || "")}</span>
       <span class="help">${esc(s.help)}</span></div>`).join("") +
     `<div class="set"><label for="s_autoplay">Run show at power-up</label>
-      <span><input id="s_autoplay" data-top="autoplay" type="checkbox" ${S.config.autoplay ? "checked" : ""} style="width:auto"></span><span class="help"></span></div>`;
+      <span><input id="s_autoplay" data-top="autoplay" type="checkbox" ${S.config.autoplay ? "checked" : ""} style="width:auto"></span><span class="help"></span></div>` +
+    (() => {
+      const sc = { enabled: false, park: "18:00", wake: "09:00", ...(S.config.schedule || {}) };
+      return `<div class="set"><label for="s_sched">Nightly schedule</label>
+        <span style="display:grid;grid-template-columns:auto auto;gap:4px 8px;align-items:center">
+          <input id="s_sched" data-sched="enabled" type="checkbox" ${sc.enabled ? "checked" : ""} style="width:auto;justify-self:start"><span>On</span>
+          <span>Park</span><input data-sched="park" type="time" step="900" value="${esc(sc.park)}" style="width:auto">
+          <span>Start</span><input data-sched="wake" type="time" step="900" value="${esc(sc.wake)}" style="width:auto"></span>
+        <span class="help">Park every bird at the top before the exhibit power goes off, so each one saves its position. Start the show again in the morning. Uses the Pi's clock.</span></div>`;
+    })();
 }
 $("#settings").addEventListener("change", async (ev) => {
   const el = ev.target;
   try {
     let body;
     if (el.dataset.top) body = { [el.dataset.top]: el.checked };
-    else {
+    else if (el.dataset.sched) {
+      const sc = { enabled: false, park: "18:00", wake: "09:00", ...(S.config.schedule || {}) };
+      const v = el.type === "checkbox" ? el.checked : el.value;
+      if (el.type !== "checkbox" && !/^\d{2}:\d{2}$/.test(v)) return;
+      body = { schedule: { ...sc, [el.dataset.sched]: v } };
+    } else {
       const s = SETTINGS.find((x) => x.key === el.dataset.set);
       let v = s.options && typeof s.options[0] === "string" ? el.value : Number(el.value);
       if (!s.options) v = Math.min(s.max, Math.max(s.min, v));

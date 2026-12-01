@@ -113,6 +113,11 @@ Then flash:
 - **Bridge:** open `firmware/bridge/bridge.ino` and upload it to a plain ESP32-S3 dev board.
 - **Nodes:** open `firmware/node/node.ino` and upload it to each PD Stepper.
 
+**Node LEDs.** The PD Stepper LEDs stay off while the sculpture runs. They only flash for
+*Identify* on the setup screen, after a board is given a motor id, and after an SW2 set-zero.
+Link and homing status are shown on the panel instead. Boards with this build report
+`fw5` on the USB serial monitor (send any line, e.g. a blank Enter, at 115200).
+
 **Radio channel.** Both sketches use ESP-NOW channel 1 (`ESPNOW_CHANNEL`). If the venue's
 Wi-Fi is busy on channel 1, change it to 6 or 11 in **both** sketches.
 
@@ -202,6 +207,33 @@ Setup: jog to the top, *Set as top*, *Save*. The taught bottom is kept.
   than the one that was set up there.
 - **Flash wear is low.** Saves happen when a motor comes to rest outside the show and at
   power loss: a handful per day, not per movement.
+
+### 3c. Nightly schedule (exhibit power that goes off every night)
+
+If the exhibit power goes off at night while the show is running, each board has to save its
+position in the last instant before it dies. If that save fails, the bird wakes up with
+*Position unknown* and doesn't move. The nightly schedule avoids relying on that last-instant
+save. The Pi stays on overnight and does this:
+
+| When | What happens |
+|---|---|
+| **Park time** | Every bird winds up to the top, then the show is released. Each board sees its bird at rest for 2 s and saves a trusted position. The log confirms it: *Parked for the night: 5/5 birds saved their position.* |
+| **Overnight** | The boards lose power and come back with that saved position. Nothing moves. |
+| **Start time** | The show starts once every set-up bird is online and knows its position. If the power is still off, it waits. If one bird never comes back, it starts without it after 10 minutes and logs which one. |
+
+- **Set it** on the touch panel: Service → *Nightly schedule*. Choose *On*, then set the park
+  and start times with − / + (15-minute steps). Or use the Moves screen's Settings box.
+- **Choose a park time a few minutes before the power goes off.** Parking takes up to a
+  minute, depending on how far down the birds are. If the power goes off before the park
+  time, the boards fall back on the last-instant save.
+- **A tech can still override it.** Pressing *Run* at night keeps the birds running until
+  the next park time, and pressing *Park* during the day keeps them parked until the next
+  start time. The schedule only acts at the two times it is given.
+- **If the controller restarts at night**, it stays parked until the start time instead of
+  starting the show.
+- **Uses the Pi's clock**, shown on the Service screen. Set the Pi's time zone once with
+  `sudo raspi-config` → *Localisation Options* → *Timezone*. The Pi sets its clock from the
+  internet.
 
 ## 4. Install on the Raspberry Pi
 
@@ -367,6 +399,8 @@ can be edited in the file (restart the controller afterwards).
   the spool diameter never moves it), its own motor and encoder direction, and which board
   was set up there.
 - **Startup:** autoplay, auto-home, frame rate, serial port.
+- **Nightly schedule:** `"schedule": {"enabled": true, "park": "18:00", "wake": "09:00"}`
+  (24-hour, the Pi's local time). See 3c.
 
 ## Honest status
 

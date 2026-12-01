@@ -42,7 +42,7 @@
 #include <FastAccelStepper.h>
 #include "ks_protocol.h"
 
-#define FW_VERSION 4   // 4: automatic stealthChop/spreadCycle switching
+#define FW_VERSION 5   // 5: LEDs dark except Identify; 4: automatic stealthChop/spreadCycle switching
 #define ESPNOW_CHANNEL 1   // must match the bridge
 #define FULL_STEPS_PER_REV 200  // 1.8 degree motor
 
@@ -774,6 +774,8 @@ void updateButtons() {
   }
 }
 
+// LEDs stay dark during normal running (no heartbeat or status blinking in the gallery).
+// They only flash for Identify (setup screen), after an id is assigned, and after SW2 set-zero.
 void updateLeds() {
   uint32_t now = millis();
   if (now < identifyUntil) {
@@ -781,12 +783,8 @@ void updateLeds() {
     digitalWrite(LED1, on); digitalWrite(LED2, !on);
     return;
   }
-  bool led1;
-  if (mode == M_STREAM) led1 = true;
-  else if (linkLost) led1 = (now / 100) % 2;
-  else led1 = (now / 1000) % 2;
-  digitalWrite(LED1, led1);
-  digitalWrite(LED2, homed ? HIGH : (homeFailed ? (now / 250) % 2 : LOW));
+  digitalWrite(LED1, LOW);
+  digitalWrite(LED2, LOW);
 }
 
 // ---------------- USB serial (bench setup) ----------------

@@ -5,7 +5,7 @@
   GET  /setup             Motor Setup
   GET  /api/state         config, show, the catalogue of moves and their knobs
   PUT  /api/show          replace the show (live edits land here)
-  PUT  /api/config        update installation settings (mechanics, motors, startup)
+  PUT  /api/config        update installation settings (mechanics, motors, startup, nightly schedule)
   GET  /ws                websocket: 20 Hz state out, commands in
 """
 from __future__ import annotations
@@ -80,6 +80,14 @@ def create_app(engine: Engine) -> web.Application:
         if "layout_preset" in body:
             n = int(body.pop("layout_preset_count", engine.cfg.motor_count))
             body["motors"] = relayout_motors(engine.cfg.motors, max(1, min(16, n)), body.pop("layout_preset"))
+        if "schedule" in body:
+            sc = body["schedule"] if isinstance(body["schedule"], dict) else {}
+            try:
+                park, wake = Engine.parse_hhmm(sc.get("park", "18:00")), Engine.parse_hhmm(sc.get("wake", "09:00"))
+            except (ValueError, AttributeError):
+                return web.json_response({"error": "Times must look like 18:00"}, status=400)
+            body["schedule"] = {"enabled": bool(sc.get("enabled")), "park": park.strftime("%H:%M"),
+                                "wake": wake.strftime("%H:%M")}
         engine.cfg.update(body)
         engine.cfg.save()
         engine.push_config()

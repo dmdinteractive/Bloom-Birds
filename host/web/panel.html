@@ -52,6 +52,21 @@
             <button class="mid" id="btnAdd">Add a bird…</button>
             <button class="mid" id="btnRotate">Flip screen upside down</button>
           </div>
+          <div class="sched">
+            <div class="box-h">Nightly schedule <span class="h-note" id="schedClock"></span></div>
+            <div class="sched-row">
+              <button class="mid sched-on" id="btnSched" aria-pressed="false">Off</button>
+              <div class="sched-t"><span>Park at</span>
+                <div class="stepper"><button class="mid" data-t="park" data-d="-1" aria-label="Park earlier">−</button>
+                  <div class="step-val" id="tPark"></div>
+                  <button class="mid" data-t="park" data-d="1" aria-label="Park later">+</button></div></div>
+              <div class="sched-t"><span>Start at</span>
+                <div class="stepper"><button class="mid" data-t="wake" data-d="-1" aria-label="Start earlier">−</button>
+                  <div class="step-val" id="tWake"></div>
+                  <button class="mid" data-t="wake" data-d="1" aria-label="Start later">+</button></div></div>
+            </div>
+            <div class="sched-note" id="schedNote"></div>
+          </div>
           <p class="hint" id="addr"></p>
         </div>
         <div class="box">

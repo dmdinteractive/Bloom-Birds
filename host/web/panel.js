@@ -1,8 +1,8 @@
 /* Bloom Birds touch panel, for the Pi's 7" Touch Display 2 (1280×720, landscape).
  *
  * Two views. RUN is all that is needed day to day: Run / Hold / Park, the birds' heights, and
- * the four knobs of the flap. SERVICE is for setting up a bird, reading the log, and turning
- * the screen. No typing anywhere: buttons only.
+ * the four knobs of the flap. SERVICE is for setting up a bird, the nightly schedule, reading
+ * the log, and turning the screen. No typing anywhere: buttons only.
  *
  * It talks to the controller two ways: GET /api/state once (bird names, the list of knobs),
  * and the /ws socket (live state in 20 times a second, commands out). If the socket drops it
@@ -112,11 +112,17 @@ function renderTop() {
     L.push(`<span class="light">${led(used && ready === used ? "on" : ready ? "warn" : "bad")}Birds ready <b>${ready}/${used}</b></span>`);
     if (P.simulate) L.push(`<span class="light">${led("warn")}Simulation</span>`);
 
-    const st = $("#state"), running = tk.armed && tk.mode === "play";
-    const label = !tk.armed ? "STOPPED" : tk.mode === "play" ? "RUNNING" : tk.mode === "park" ? "PARKED AT TOP" : "HOLDING";
-    st.textContent = label; st.className = "state" + (tk.armed ? "" : " stopped");
-    $("#stateSub").textContent = !tk.armed ? "Motors are off. Press Run to start the birds."
-      : running && !tk.fit.ok ? "Flap is set faster than the motors can follow." : "";
+    const st = $("#state"), running = tk.armed && tk.mode === "play", sc = tk.schedule || {};
+    const night = !tk.armed && sc.state === "parked", waking = !tk.armed && sc.state === "waking";
+    const label = night ? "PARKED FOR THE NIGHT" : waking ? "STARTING" : !tk.armed ? "STOPPED"
+      : tk.mode === "play" ? "RUNNING" : tk.mode === "park" ? "PARKED AT TOP" : "HOLDING";
+    st.textContent = label; st.className = "state" + (tk.armed || waking ? "" : " stopped");
+    $("#stateSub").textContent = night ? `Starts by itself at ${fmtTime(sc.wake)}.`
+      : waking ? "Scheduled start: waiting for every bird to come online."
+      : sc.state === "parking" ? "Nightly park: moving the birds to the top."
+      : !tk.armed ? "Motors are off. Press Run to start the birds."
+      : running && !tk.fit.ok ? "Flap is set faster than the motors can follow."
+      : running && sc.active ? `Parks by itself at ${fmtTime(sc.park)}.` : "";
     $$(".cmds .big").forEach((b) => b.classList.toggle("cur", tk.armed && { run: "play", hold: "hold", park: "park" }[b.dataset.cmd] === tk.mode));
 
     $("#stState").textContent = tk.startup === "running" || tk.armed ? label.toLowerCase() : `startup: ${tk.startup}`;
@@ -199,6 +205,43 @@ $("#btnFastest").onclick = () => {
   send("set_move", { knobs: { period: fit.fastest } }); toast(`Set to ${fit.fastest.toFixed(1)} s per flap`);
 };
 
+// ------------------------------------------------------------ nightly schedule
+// Times are kept as 24-hour "HH:MM" (the Pi's local time) and shown as 6:00 PM.
+function fmtTime(hhmm) {
+  const [h, m] = String(hhmm || "0:0").split(":").map(Number);
+  return `${(h % 12) || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+function shiftTime(hhmm, mins) {
+  const [h, m] = hhmm.split(":").map(Number);
+  let t = ((h * 60 + m + mins) % 1440 + 1440) % 1440;
+  t = Math.round(t / 15) * 15 % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+const schedOf = () => ({ enabled: false, park: "18:00", wake: "09:00", ...(P.config?.schedule || {}) });
+function saveSchedule(sc) {
+  P.config.schedule = sc; renderSchedule();
+  clearTimeout(saveSchedule._t);                  // several quick presses = one save
+  saveSchedule._t = setTimeout(async () => {
+    try { P.config = (await api("PUT", "/api/config", { schedule: P.config.schedule })).config; toast("Schedule saved"); }
+    catch (e) { toast("Schedule not saved: " + e.message, true); }
+  }, 700);
+}
+function renderSchedule() {
+  if (!P.config) return;
+  const sc = schedOf(), live = P.tick?.schedule || {};
+  const b = $("#btnSched"); b.setAttribute("aria-pressed", String(!!sc.enabled)); b.textContent = sc.enabled ? "On" : "Off";
+  $("#tPark").textContent = fmtTime(sc.park); $("#tWake").textContent = fmtTime(sc.wake);
+  $("#schedClock").textContent = live.clock ? `Pi clock ${fmtTime(live.clock)}` : "";
+  $("#schedNote").textContent = !sc.enabled ? "Off: the birds run until the power goes off."
+    : sc.park === sc.wake ? "Park and start times are the same: pick two different times."
+    : `Every day: park at ${fmtTime(sc.park)}, before the exhibit power goes off. Start at ${fmtTime(sc.wake)}.`;
+}
+$("#btnSched").onclick = () => { const sc = schedOf(); saveSchedule({ ...sc, enabled: !sc.enabled }); };
+$(".sched-row").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-t]"); if (!b) return;
+  const sc = schedOf(); saveSchedule({ ...sc, [b.dataset.t]: shiftTime(sc[b.dataset.t], 15 * +b.dataset.d) });
+});
+
 // ------------------------------------------------------------ service view
 function renderService() {
   const tk = P.tick; if (!tk || !P.config) return;
@@ -214,6 +257,7 @@ function renderService() {
       <button class="mid" data-mac="${nd.mac}">Set up</button></div>`);
   const html = rows.concat(fresh).join("");
   if (html !== P.birdKey) { P.birdKey = html; $("#birdList").innerHTML = html; }
+  renderSchedule();
   const h = P.host || {};
   $("#addr").textContent = `Moves screen from a laptop: http://${h.hostname || "bloombirds"}.local:8080` + ((h.ips || [])[0] ? ` or http://${h.ips[0]}:8080` : "");
 }

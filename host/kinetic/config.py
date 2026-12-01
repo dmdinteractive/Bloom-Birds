@@ -44,6 +44,10 @@ DEFAULT_CONFIG = {
     "auto_home": True,              # home every motor before autoplay (limit/stallguard modes)
     "assume_home_at_boot": False,   # manual homing only: treat power-up spot as zero
     "active_show": "default",
+    # Nightly schedule (the Pi's local time, 24 h "HH:MM"). At "park" the birds wind up to the
+    # top and stop, so every board saves a trusted position before the exhibit power goes off.
+    # At "wake" the show starts again once the birds are back online.
+    "schedule": {"enabled": False, "park": "18:00", "wake": "09:00"},
     "mechanics": {
         "spool_diameter_mm": 40.0,  # effective diameter where the cable wraps
         "full_steps_per_rev": 200,
